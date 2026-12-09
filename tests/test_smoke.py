@@ -1924,6 +1924,12 @@ class AutostartTests(unittest.TestCase):
                                      capture_output=True, text=True).stderr
             self.assertIn('Identifier=' + autostart._MAC_LABEL, details)
             self.assertRegex(details, r'flags=0x\w+\([^)]*runtime', 'hardened runtime')
+            # Without it the hardened runtime gets silent audio and macOS never asks.
+            signed_entitlements = subprocess.run(
+                ['/usr/bin/codesign', '-d', '--entitlements', ':-', str(app)],
+                capture_output=True).stdout
+            self.assertTrue(plistlib.loads(signed_entitlements)
+                            .get('com.apple.security.device.audio-input'), 'microphone entitlement')
             cdhashes.append(re.search(r'CDHash=(\w+)', details).group(1))
             info = plistlib.loads((app / 'Contents' / 'Info.plist').read_bytes())
             self.assertTrue(info['LSUIElement'])
