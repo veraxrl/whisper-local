@@ -4700,7 +4700,7 @@ class DefaultInputFollowTests(unittest.TestCase):
     """The mic follows the OS default after a dock switch or wake-up at another desk."""
 
     # A StateManager with heavy deps faked; `default_id` is what Core Audio reports.
-    def _state_manager(self, input_device='default', state='idle', capturing=True):
+    def _state_manager(self, input_device='default', state='idle', capturing=True, idle_released=False):
         import unittest.mock as mock
         try:
             import numpy  # noqa: F401  (must predate the sys.modules snapshot)
@@ -4720,6 +4720,7 @@ class DefaultInputFollowTests(unittest.TestCase):
         sm.audio_recorder = mock.Mock()
         sm.audio_recorder.is_capturing = lambda: capturing
         sm.audio_recorder.stream_is_stalled = lambda: False   # healthy unless a test says otherwise
+        sm.audio_recorder.is_idle_released = lambda: idle_released
         sm.is_paused = False
         sm.get_current_state = lambda: state
         sm._rebind_to_default_input = mock.Mock()
@@ -4751,6 +4752,15 @@ class DefaultInputFollowTests(unittest.TestCase):
         self.endpoints.get_default_input_id = lambda: 'webcam'
         sm._follow_default_input('webcam')
         sm._rebind_to_default_input.assert_called_once()
+
+    # release_mic_when_idle closes the stream between dictations on purpose.
+    def test_mic_closed_between_dictations_is_not_repaired(self):
+        sm = self._state_manager(capturing=False, idle_released=True)
+        self.endpoints.get_default_input_id = lambda: 'webcam'
+        sm._follow_default_input('webcam')
+        sm._rebind_to_default_input.assert_not_called()
+        self.endpoints.get_default_input_id = lambda: 'headset'
+        self.assertEqual(sm._follow_default_input('webcam'), 'headset', 'a new default is still followed')
 
     def test_waits_while_recording_and_retries_later(self):
         sm = self._state_manager(state='recording')
@@ -4855,6 +4865,9 @@ class MicReleaseOnPauseTests(unittest.TestCase):
         rec.continuous_streaming = None
         rec._vad_blocksize = 256
         rec._recording_rate = 16000
+        rec._capture_lifecycle_lock = threading.Lock()
+        rec.release_when_idle = False
+        rec._paused = False
         rec.stream_events = []
         rec.seconds_until_first_audio = 0.0  # a Bluetooth headset takes a while
 
@@ -4946,6 +4959,17 @@ class MicReleaseOnPauseTests(unittest.TestCase):
             self.assertTrue(rec.start_recording())
         self.assertTrue(rec._stream_live.is_set(), 'returned only once audio was arriving')
 
+    def test_bluetooth_silence_while_switching_profiles_is_not_live(self):
+        # AirPods call back with exact zeros for about a second after the stream
+        # opens; a start sound played then would cost the first words.
+        import numpy as np
+        rec = self._recorder()
+        rec._preroll_max_chunks = 4
+        rec._audio_callback(np.zeros((256, 1), dtype=np.float32), 256, None, None)
+        self.assertFalse(rec._stream_live.is_set(), 'zeros mean the mic is not delivering yet')
+        rec._audio_callback(np.full((256, 1), 1e-4, dtype=np.float32), 256, None, None)
+        self.assertTrue(rec._stream_live.is_set(), 'any sound at all means it is')
+
     def test_recording_start_does_not_wait_for_a_mic_that_will_not_come(self):
         import contextlib
         import io
@@ -4988,6 +5012,48 @@ class MicReleaseOnPauseTests(unittest.TestCase):
             rec.resume_capture()
             start.assert_not_called()
         self.assertTrue(rec._capture_running, 'the surviving thread carries on')
+
+    # --- audio.release_mic_when_idle: the mic is open only while recording ---
+    def _idle_release_recorder(self):
+        rec = self._recorder()
+        rec.release_when_idle = True
+        rec._build_audio_array = lambda chunks: chunks
+        return rec
+
+    def test_idle_release_opens_the_mic_per_recording(self):
+        import contextlib
+        import io
+        rec = self._idle_release_recorder()
+        self.assertTrue(rec.is_idle_released())
+        for _ in range(2):
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertTrue(rec.start_recording())
+            self.assertTrue(rec.is_capturing(), 'open while recording')
+            rec.stop_recording()
+            self._wait_for(lambda: not rec.is_capturing())
+            self.assertTrue(rec.is_idle_released())
+        self.assertEqual(rec.stream_events, ['opened', 'closed', 'opened', 'closed'])
+
+    def test_idle_release_closes_the_mic_after_a_cancel(self):
+        import contextlib
+        import io
+        rec = self._idle_release_recorder()
+        with contextlib.redirect_stdout(io.StringIO()):
+            rec.start_recording()
+        rec.cancel_recording()
+        self._wait_for(lambda: not rec.is_capturing())
+
+    def test_idle_release_respects_pause(self):
+        import contextlib
+        import io
+        rec = self._idle_release_recorder()
+        rec.release_capture()
+        self.assertFalse(rec.start_recording(), 'paused: no recording, no stream')
+        self.assertFalse(rec.is_idle_released(), 'paused is not idle')
+        rec.resume_capture()
+        self.assertEqual(rec.stream_events, [], 'resume leaves the mic closed until a recording')
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertTrue(rec.start_recording())
 
     def test_recorder_built_while_paused_does_not_open_the_mic(self):
         import unittest.mock as mock

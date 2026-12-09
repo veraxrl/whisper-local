@@ -1645,6 +1645,7 @@ class StateManager:
                 # Switching mics while paused must not reopen the microphone;
                 # set_paused(False) opens the new one on resume.
                 start_capture=not self.is_paused,
+                release_when_idle=self.audio_recorder.release_when_idle,
             )
 
             # Close the old stream, otherwise it keeps capturing in the background.
@@ -1711,6 +1712,8 @@ class StateManager:
             # nothing to rebind to, so wait rather than log a failure every tick.
             return known_input_id
         default_changed = current_input_id != known_input_id
+        if not default_changed and self.audio_recorder.is_idle_released():
+            return known_input_id
         if (not default_changed and self.audio_recorder.is_capturing()
                 and not self.audio_recorder.stream_is_stalled()):
             return known_input_id

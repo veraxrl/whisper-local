@@ -4,8 +4,9 @@
 #   • A single sd.InputStream runs continuously from app startup. We do NOT
 #     open/close streams per recording — that was the source of "first word
 #     clipped" bugs and added 100-200ms of warmup latency on every press.
-#     The one exception is pausing the app, which closes the stream until
-#     resume (see release_capture) so the OS sees no microphone in use.
+#     The exceptions are pausing the app, which closes the stream until
+#     resume (see release_capture), and audio.release_mic_when_idle, which
+#     opens it only for each recording, so the OS sees no microphone in use.
 #
 #   • The buffer is a deque trimmed to ~500ms when idle. When the user presses
 #     record, the buffer already contains the recent past, so anything they
@@ -58,7 +59,8 @@ class AudioRecorder:
                  device=None,
                  noise_suppression_config: Optional[dict] = None,
                  whisper_mode_config: Optional[dict] = None,
-                 start_capture: bool = True):
+                 start_capture: bool = True,
+                 release_when_idle: bool = False):
 
         self.sample_rate = self.WHISPER_SAMPLE_RATE
         self.channels = channels
@@ -102,6 +104,12 @@ class AudioRecorder:
 
         self._capture_running = False
         self._capture_thread = None
+        # Opening and closing the stream happen on different threads when the
+        # mic is released between recordings; this keeps them from interleaving.
+        self._capture_lifecycle_lock = threading.Lock()
+        self.release_when_idle = release_when_idle
+        # Paused by the user: no stream until resume_capture(), even to record.
+        self._paused = not start_capture
         self._stream_error = None
         # Set by the first audio chunk after the stream opens, cleared when it
         # closes or is lost: "the microphone is delivering audio right now".
@@ -114,7 +122,7 @@ class AudioRecorder:
         self._recording_peak = 0.0
         # A recorder built while the app is paused (mic switched from the tray)
         # must not open the microphone; resume_capture() opens it on resume.
-        if start_capture:
+        if start_capture and not release_when_idle:
             self._start_capture()
 
     def _setup_continuous_vad_monitoring(self):
@@ -200,6 +208,8 @@ class AudioRecorder:
 
     def _start_capture(self):
         self._capture_running = True
+        # A stale timestamp from the last stream would read as a stall.
+        self._last_audio_time = None
         self._mark_stream_opening()
         self._capture_thread = threading.Thread(target=self._capture_loop, daemon=True, name="audio-capture")
         self._capture_thread.start()
@@ -258,6 +268,8 @@ class AudioRecorder:
     # A recording started in that gap would play its start sound and then miss
     # the first words. So the first audio chunk marks the stream as live, and
     # start_recording() waits for that mark: the start sound means "speak now".
+    # A Bluetooth headset switching into its microphone profile calls back with
+    # exact zeros for a second or so, so only a chunk with sound in it counts.
 
     def _mark_stream_opening(self):
         self._stream_live.clear()
@@ -287,7 +299,7 @@ class AudioRecorder:
         # error (a Bluetooth headset switched off, issue #61) is caught by
         # stream_is_stalled() instead of recording silence forever.
         self._last_audio_time = time.monotonic()
-        if not self._stream_live.is_set():
+        if not self._stream_live.is_set() and np.any(audio_data):
             self._mark_stream_live()
         chunk = audio_data.copy()
         recording = self.is_recording
@@ -327,23 +339,33 @@ class AudioRecorder:
             return False
         # No stream, no audio: a recording started while the microphone is
         # released would stay empty and block the next one.
-        if not self._capture_running:
+        if self._paused or (not self._capture_running and not self.release_when_idle):
             self.logger.warning("Recording not started: the microphone is released")
             return False
-        # Right after a resume the stream may still be opening.
-        self._wait_for_live_stream()
+        # Held until is_recording is set, so a close queued by the previous
+        # recording can't shut the stream this one is about to use.
+        with self._capture_lifecycle_lock:
+            if self.release_when_idle and not self._capture_running:
+                if self.is_capturing():
+                    # A close that timed out never finished; keep that stream
+                    # rather than open a second one beside it.
+                    self._capture_running = True
+                else:
+                    self._start_capture()
+            # Right after a resume or an on-demand open the stream may still be opening.
+            self._wait_for_live_stream()
 
-        self.logger.info("Starting audio recording...")
-        self.recording_start_time = time.time()
+            self.logger.info("Starting audio recording...")
+            self.recording_start_time = time.time()
 
-        if self.continuous_vad:
-            self.continuous_vad.reset()
-        if self.continuous_streaming:
-            self.continuous_streaming.reset()
+            if self.continuous_vad:
+                self.continuous_vad.reset()
+            if self.continuous_streaming:
+                self.continuous_streaming.reset()
 
-        preroll_chunks = len(self._buffer)
-        self._recording_peak = 0.0
-        self.is_recording = True
+            preroll_chunks = len(self._buffer)
+            self._recording_peak = 0.0
+            self.is_recording = True
         self.logger.debug(f"Recording started with {preroll_chunks} preroll chunks (~{preroll_chunks * self._vad_blocksize / self._recording_rate:.2f}s)")
         return True
 
@@ -354,6 +376,7 @@ class AudioRecorder:
             snapshot = list(self._buffer)
             self.is_recording = False
             self._buffer.clear()
+        self._release_idle_stream()
         return self._build_audio_array(snapshot)
 
     def _build_audio_array(self, chunks) -> Optional[np.ndarray]:
@@ -496,6 +519,7 @@ class AudioRecorder:
             self.is_recording = False
             self._buffer.clear()
         self.recording_start_time = None
+        self._release_idle_stream()
         if not snapshot:
             return None
         try:
@@ -512,6 +536,7 @@ class AudioRecorder:
     # opens it again and the pre-roll buffer refills within ~500ms.
 
     def release_capture(self):
+        self._paused = True
         if not self._capture_running:
             return
         self.logger.info("Releasing the microphone: closing the capture stream")
@@ -527,7 +552,8 @@ class AudioRecorder:
         self._current_level = 0.0
 
     def resume_capture(self):
-        if self._capture_running:
+        self._paused = False
+        if self.release_when_idle or self._capture_running:
             return
         if self._capture_thread and self._capture_thread.is_alive():
             # The last release timed out waiting for this thread (a stream
@@ -551,6 +577,28 @@ class AudioRecorder:
                                     f"{self.THREAD_JOIN_TIMEOUT}s; the microphone closes when it exits")
             else:
                 self._capture_thread = None
+
+    # ── Idle release: the microphone is open only while recording ──────────
+    # Closed off the caller's thread: the join can take a capture-loop tick,
+    # which would otherwise delay the transcription (or block a hotkey thread).
+    def _release_idle_stream(self):
+        if self.release_when_idle:
+            threading.Thread(target=self._close_stream_if_idle, daemon=True,
+                             name="audio-idle-release").start()
+
+    def _close_stream_if_idle(self):
+        with self._capture_lifecycle_lock:
+            if not self.is_recording and self._capture_running:
+                self._stop_capture_thread()
+                self._stream_live.clear()
+                with self._buffer_lock:
+                    self._buffer.clear()
+                self._current_level = 0.0
+
+    # The stream is closed because nothing is recording, not because it broke,
+    # so there is nothing for the device watcher to repair.
+    def is_idle_released(self) -> bool:
+        return self.release_when_idle and not self._paused and not self._capture_running
 
     def shutdown(self):
         self._stop_capture_thread()

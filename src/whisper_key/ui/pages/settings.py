@@ -37,6 +37,9 @@ SECTIONS = (
           ('top-center', 'Top centre'), ('top-left', 'Top left'), ('top-right', 'Top right')]),
         ('overlay.click_through', 'Click through the pill', 'Clicks pass through the pill to the app underneath.', 'toggle', None),
         ('audio.continuous_mode', 'Continuous dictation', 'Starts listening again after each dictation, for long notes.', 'toggle', None),
+        ('audio.release_mic_when_idle', 'Microphone only while recording',
+         'Hides the mic-in-use indicator between dictations. Wait for the start sound before speaking: '
+         'Bluetooth headsets take a few seconds to open. Restart to apply.', 'toggle', None),
         ('stats.typing_wpm', 'Your typing speed (wpm)', 'Used to estimate the time dictation saves you.', 'number', None),
         ('console.start_hidden', 'Hide the console window', 'Windows: runs in the background with only the tray icon. '
          'Output still goes to app.log.', 'toggle', None),

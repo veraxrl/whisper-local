@@ -285,6 +285,13 @@ audio: # Audio Recording Settings
     # hotkey) to exit. Useful for long-form note dictation.
     continuous_mode: false
 
+    # Open the microphone only while recording, so macOS's orange mic
+    # indicator (and a Bluetooth headset's call-quality mode) appears only
+    # while you dictate. Costs the ~0.5 s pre-roll and adds the mic's open
+    # time before the start sound (instant on built-in mics, a few seconds on
+    # Bluetooth headsets). Ignored in continuous mode.
+    release_mic_when_idle: false
+
     # Recording format
     # Options: "float32", "int16", "int24", "int32"
     # float32 recommended for best quality

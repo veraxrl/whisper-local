@@ -141,6 +141,9 @@ def setup_audio_recorder(audio_config, state_manager, vad_manager, streaming_man
         device=audio_config['input_device'],
         noise_suppression_config=audio_config.get('noise_suppression') or {},
         whisper_mode_config=audio_config.get('whisper_mode') or {},
+        # Continuous mode restarts recording right away, so it keeps the mic open.
+        release_when_idle=bool(audio_config.get('release_mic_when_idle'))
+                          and not audio_config.get('continuous_mode', False),
     )
 
 def setup_vad(vad_config):
