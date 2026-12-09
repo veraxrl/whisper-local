@@ -21,6 +21,13 @@ def run_event_loop(shutdown_event):
 def getch():
     return msvcrt.getwch()
 
+# macOS mirror hides the window process's Dock icon; Windows has no Dock.
+def hide_dock_icon():
+    pass
+
+def bring_to_front():
+    pass
+
 
 # Windows has no main-thread requirement for tray/UI objects, so this just
 # calls through. It exists so callers never have to branch on platform.

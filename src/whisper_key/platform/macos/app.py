@@ -54,6 +54,18 @@ def setup():
     _delegate = AppDelegate.alloc().init()
     app.setDelegate_(_delegate)
 
+# For a window-only process (the hub). As a regular app it adds a second,
+# generic "Python" icon to the Dock next to the Whisper Local shortcut. An
+# accessory app has no Dock icon but can still own and focus windows. Call
+# after the first tk.Tk(), so Tk has already created NSApp (see _preload_tk).
+def hide_dock_icon():
+    NSApplication.sharedApplication().setActivationPolicy_(NSApplicationActivationPolicyAccessory)
+
+# An accessory app isn't activated by clicking the Dock, so its window is
+# brought forward explicitly.
+def bring_to_front():
+    NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
+
 def getch():
     import tty
     import termios

@@ -83,6 +83,11 @@ def _running_hub_pid():
     return pid if pid != os.getpid() and _pid_alive(pid) else None
 
 
+def _platform_app():
+    from ..platform import app
+    return app
+
+
 # Entry point for every way of opening the hub. Returns a process exit code.
 def open_hub(page: str = 'home') -> int:
     page = page if page in PAGE_KEYS else 'home'
@@ -112,6 +117,8 @@ class Hub:
         from ..config_manager import ConfigManager
         self.cm = ConfigManager(quiet=True)
         self.root, self.kit = new_window(WINDOW_TITLE, size=(1100, 740), min_size=(900, 600))
+        _platform_app().hide_dock_icon()
+        _platform_app().bring_to_front()
         self.p = self.kit.p
         self._nav_items = {}
         self._current = None
@@ -289,6 +296,7 @@ class Hub:
                 self.root.attributes('-topmost', True)
                 self.root.after(250, lambda: self.root.attributes('-topmost', False))
                 self.root.focus_force()
+                _platform_app().bring_to_front()
         except Exception as e:
             logger.debug(f"Hub request failed: {e}")
         self.root.after(REQUEST_POLL_MS, self._poll_requests)
