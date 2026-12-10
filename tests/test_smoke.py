@@ -5468,7 +5468,7 @@ class OctoberReviewTests(unittest.TestCase):
     def test_recorder_swaps_and_recording_starts_share_a_lock(self):
         state = self._source('state_manager.py')
         self.assertIn('self._recorder_lock = threading.RLock()', state)
-        for method in ('def _begin_recording', 'def _rebind_to_default_input',
+        for method in ('def _start_recorder', 'def _rebind_to_default_input',
                        'def _execute_audio_device_change', 'def stop_recording'):
             body = state[state.index(method):]
             body = body[:body.index('\n    def ', 10)]

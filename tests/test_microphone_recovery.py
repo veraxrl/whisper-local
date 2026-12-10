@@ -40,6 +40,18 @@ class StalledStreamTests(unittest.TestCase):
         recorder._capture_running = False
         self.assertFalse(recorder.stream_is_stalled(), 'a released mic (paused) is not stalled')
 
+    # With release_mic_when_idle the stream opens at the key press. One that
+    # could not open (its device went away) is broken, not idle.
+    def test_a_stream_that_failed_to_open_is_stalled_not_idle(self):
+        recorder = self._recorder()
+        recorder.release_when_idle = True
+        recorder._paused = False
+        recorder._capture_running = False
+        self.assertTrue(recorder.is_idle_released())
+        recorder._capture_failed = True
+        self.assertTrue(recorder.stream_is_stalled())
+        self.assertFalse(recorder.is_idle_released(), 'the device watcher must repair it')
+
 
 class RecoverOnRecordingStartTests(unittest.TestCase):
     def _state_manager(self, input_device='default'):
@@ -73,6 +85,26 @@ class RecoverOnRecordingStartTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             sm._recover_stalled_microphone()
         sm._reopen_chosen_input.assert_called_once()
+        sm._rebind_to_default_input.assert_not_called()
+
+    def test_mic_that_fails_to_open_on_the_key_press_is_reopened_and_retried(self):
+        sm = self._state_manager('default')
+        sm._recorder_lock = __import__('threading').Lock()
+        sm.audio_recorder.start_recording.return_value = True
+        sm.audio_recorder.stream_is_stalled.side_effect = [True, True]  # after start, then in recovery
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertTrue(sm._start_recorder())
+        sm.audio_recorder.cancel_recording.assert_called_once()
+        sm._rebind_to_default_input.assert_called_once()
+        self.assertEqual(sm.audio_recorder.start_recording.call_count, 2)
+
+    def test_healthy_start_is_not_retried(self):
+        sm = self._state_manager('default')
+        sm._recorder_lock = __import__('threading').Lock()
+        sm.audio_recorder.start_recording.return_value = True
+        sm.audio_recorder.stream_is_stalled.return_value = False
+        self.assertTrue(sm._start_recorder())
+        self.assertEqual(sm.audio_recorder.start_recording.call_count, 1)
         sm._rebind_to_default_input.assert_not_called()
 
     def test_every_dictation_start_checks_first(self):

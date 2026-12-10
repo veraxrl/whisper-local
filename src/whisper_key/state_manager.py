@@ -375,8 +375,7 @@ class StateManager:
         self._rephrase_mode = True
         self._streaming_delivery_active = False  # rephrase is never live-typed
         self.streaming_delivery = None
-        with self._recorder_lock:
-            started = self.audio_recorder.start_recording()
+        started = self._start_recorder()
         if started:
             self.audio_feedback.play_start_sound()
             self._update_ui_state("recording")
@@ -395,8 +394,7 @@ class StateManager:
 
         self.logger.info("Starting command mode recording")
         self._remember_input_target()
-        with self._recorder_lock:
-            success = self.audio_recorder.start_recording()
+        success = self._start_recorder()
         if success:
             print("\n🎤 Command mode activated! Speak a command...")
             self.config_manager.print_command_stop_instructions()
@@ -411,8 +409,7 @@ class StateManager:
         self._remember_input_target()
         self._apply_recording_context()
         self._maybe_pause_media()
-        with self._recorder_lock:
-            success = self.audio_recorder.start_recording()
+        success = self._start_recorder()
 
         if success:
             # Only spin up the streaming-delivery worker once recording is
@@ -1722,6 +1719,21 @@ class StateManager:
             return known_input_id
         self._rebind_to_default_input()
         return current_input_id or known_input_id
+
+    # With audio.release_mic_when_idle the stream opens at the key press, so a
+    # microphone that went away since PortAudio listed devices (AirPods
+    # disconnected) fails right here. Reopen it and try once more, rather than
+    # recording nothing on every press until a restart.
+    def _start_recorder(self) -> bool:
+        with self._recorder_lock:
+            started = self.audio_recorder.start_recording()
+        if not (started and self.audio_recorder.stream_is_stalled()):
+            return started
+        with self._recorder_lock:
+            self.audio_recorder.cancel_recording()
+        self._recover_stalled_microphone()
+        with self._recorder_lock:
+            return self.audio_recorder.start_recording()
 
     # Right before a recording: if the microphone stream has gone quiet at the
     # callback level (a Bluetooth headset switched off and on again, issue

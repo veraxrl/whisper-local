@@ -46,6 +46,9 @@ class AudioRecorder:
     SILENCE_RMS_THRESHOLD = 0.005
     LONG_PAUSE_SECONDS = 2.0
     LONG_PAUSE_REPLACEMENT_SECONDS = 0.4
+    # Set when the stream could not be opened at all (e.g. the device it was
+    # bound to went away since PortAudio listed devices), cleared once it opens.
+    _capture_failed = False
 
     def __init__(self,
                  on_vad_event: Callable[[VadEvent], None],
@@ -227,6 +230,7 @@ class AudioRecorder:
                                     device=self.device,
                                     latency='low'):
                     retry_count = 0
+                    self._capture_failed = False
                     while self._capture_running:
                         if self.is_recording:
                             self._check_max_duration_exceeded()
@@ -261,6 +265,7 @@ class AudioRecorder:
                     continue
                 self.logger.error(f"Audio capture stream error: {e}")
                 print(f"Audio capture failed: {e}")
+                self._capture_failed = True
                 return
 
     # ── Stream readiness ────────────────────────────────────────────────────
@@ -598,7 +603,8 @@ class AudioRecorder:
     # The stream is closed because nothing is recording, not because it broke,
     # so there is nothing for the device watcher to repair.
     def is_idle_released(self) -> bool:
-        return self.release_when_idle and not self._paused and not self._capture_running
+        return (self.release_when_idle and not self._paused and not self._capture_running
+                and not self._capture_failed)
 
     def shutdown(self):
         self._stop_capture_thread()
@@ -630,6 +636,8 @@ class AudioRecorder:
     # for `seconds`. A live input stream calls back many times a second, so
     # silence from the callback (not silent audio) means the device is gone.
     def stream_is_stalled(self, seconds: float = 2.0) -> bool:
+        if self._capture_failed:
+            return True
         last = getattr(self, '_last_audio_time', None)
         if not self._capture_running or last is None:
             return False
